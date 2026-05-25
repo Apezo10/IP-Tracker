@@ -1,0 +1,91 @@
+import express from "express";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { getConfig } from "./config.js";
+import { AuthService } from "./authService.js";
+import { createPool, migrate } from "./db.js";
+
+const config = getConfig();
+const pool = createPool(config.databaseUrl);
+await migrate(pool);
+const auth = new AuthService(pool, config);
+
+const app = express();
+app.use(express.json());
+
+function tokenFrom(req: express.Request) {
+  const header = req.header("authorization");
+  return header?.startsWith("Bearer ") ? header.slice("Bearer ".length) : undefined;
+}
+
+app.post("/api/register", async (req, res) => {
+  try {
+    res.status(201).json(await auth.register(req.body.email, req.body.password));
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.post("/api/login", async (req, res) => {
+  try {
+    res.json(await auth.login(req.body.email, req.body.password));
+  } catch (error) {
+    res.status(401).json({ error: (error as Error).message });
+  }
+});
+
+app.get("/api/session", async (req, res) => {
+  try {
+    res.json({ user: await auth.requireSession(tokenFrom(req)) });
+  } catch (error) {
+    res.status(401).json({ error: (error as Error).message });
+  }
+});
+
+app.post("/api/password-reset/request", async (req, res) => {
+  await auth.requestPasswordReset(req.body.email);
+  res.json({ ok: true });
+});
+
+app.post("/api/password-reset/complete", async (req, res) => {
+  try {
+    await auth.resetPassword(req.body.token, req.body.password);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(400).json({ error: (error as Error).message });
+  }
+});
+
+app.use("/api/admin", async (req, res, next) => {
+  try {
+    const user = await auth.requireSession(tokenFrom(req));
+    if (user.role !== "admin") throw new Error("Admin access required");
+    res.locals.user = user;
+    next();
+  } catch (error) {
+    res.status(403).json({ error: (error as Error).message });
+  }
+});
+
+app.get("/api/admin/users", async (_req, res) => res.json(await auth.listUsers()));
+app.post("/api/admin/users/:id/disable", async (req, res) => {
+  await auth.disableUser(req.params.id, res.locals.user.id);
+  res.json({ ok: true });
+});
+app.get("/api/admin/audit", async (req, res) => {
+  res.json(await auth.listAudit({ userId: req.query.userId as string, eventType: req.query.eventType as string }));
+});
+
+const distUi = join(process.cwd(), "dist-ui");
+if (existsSync(distUi)) {
+  app.use(express.static(distUi));
+  app.get("/admin", (_req, res) => res.sendFile(join(distUi, "index.html")));
+} else {
+  app.get("/admin", (_req, res) => {
+    res.type("html").send(`<!doctype html><title>Admin Console</title><div id="root"></div><script type="module" src="/src/ui/AdminApp.tsx"></script>`);
+  });
+}
+
+app.listen(config.port, () => {
+  console.log(`Auth server listening on ${config.port}`);
+});

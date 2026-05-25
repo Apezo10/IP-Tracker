@@ -1,0 +1,15 @@
+import { describe, expect, it } from "vitest";
+import { getConfig } from "./config.js";
+
+describe("auth config", () => {
+  it("assigns required configuration", () => {
+    const config = getConfig({
+      DATABASE_URL: "postgres://example",
+      ADMIN_EMAIL: "Admin@Example.com",
+      SESSION_SECRET: "secret",
+      PUBLIC_AUTH_BASE_URL: "https://auth.example.com"
+    });
+    expect(config.adminEmail).toBe("admin@example.com");
+    expect(config.port).toBe(8080);
+  });
+});

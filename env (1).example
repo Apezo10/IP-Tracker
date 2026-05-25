@@ -1,0 +1,53 @@
+import pg from "pg";
+
+export interface UserRow {
+  id: string;
+  email: string;
+  password_hash: string;
+  role: "admin" | "user";
+  disabled_at: Date | null;
+  created_at: Date;
+}
+
+export function createPool(databaseUrl: string): pg.Pool {
+  return new pg.Pool({ connectionString: databaseUrl });
+}
+
+export async function migrate(pool: pg.Pool): Promise<void> {
+  await pool.query(`
+    create extension if not exists pgcrypto;
+    create table if not exists users (
+      id uuid primary key default gen_random_uuid(),
+      email text not null unique,
+      password_hash text not null,
+      role text not null check (role in ('admin', 'user')),
+      disabled_at timestamptz,
+      created_at timestamptz not null default now()
+    );
+    create table if not exists sessions (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid not null references users(id),
+      token_hash text not null unique,
+      expires_at timestamptz not null,
+      revoked_at timestamptz,
+      created_at timestamptz not null default now()
+    );
+    create table if not exists password_reset_tokens (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid not null references users(id),
+      token_hash text not null unique,
+      expires_at timestamptz not null,
+      used_at timestamptz,
+      created_at timestamptz not null default now()
+    );
+    create table if not exists auth_audit_events (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid references users(id),
+      event_type text not null,
+      ip text,
+      user_agent text,
+      metadata jsonb not null default '{}',
+      created_at timestamptz not null default now()
+    );
+  `);
+}

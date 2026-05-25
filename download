@@ -1,0 +1,109 @@
+import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { DeviceRecord, NetworkProfile } from "@ip-tracker/shared";
+
+interface PersistedStore {
+  settings: Record<string, unknown>;
+  profiles: NetworkProfile[];
+  devices: DeviceRecord[];
+  events: Array<Record<string, unknown>>;
+  audit: Array<Record<string, unknown>>;
+}
+
+const emptyStore = (): PersistedStore => ({ settings: {}, profiles: [], devices: [], events: [], audit: [] });
+
+export class LocalStore {
+  private path: string;
+  private data: PersistedStore;
+
+  constructor(userId: string, private keyMaterial = userId) {
+    const dir = join(homedir(), ".local-ip-tracker", userId);
+    mkdirSync(dir, { recursive: true });
+    this.path = join(dir, "monitor.enc.json");
+    this.data = existsSync(this.path) ? this.readEncrypted() : emptyStore();
+  }
+
+  getSetting<T>(key: string): T | undefined {
+    return this.data.settings[key] as T | undefined;
+  }
+
+  setSetting(key: string, value: unknown) {
+    this.data.settings[key] = value;
+    this.flush();
+  }
+
+  listProfiles(): NetworkProfile[] {
+    return [...this.data.profiles].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  upsertProfile(profile: NetworkProfile) {
+    this.data.profiles = [...this.data.profiles.filter((item) => item.id !== profile.id), profile];
+    this.flush();
+  }
+
+  listDevices(profileId?: string): DeviceRecord[] {
+    return this.data.devices
+      .filter((device) => !profileId || device.networkProfileId === profileId)
+      .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+  }
+
+  upsertDevice(device: DeviceRecord) {
+    this.data.devices = [...this.data.devices.filter((item) => item.id !== device.id), device];
+    this.flush();
+  }
+
+  addEvent(eventType: string, data: unknown, networkProfileId?: string, deviceId?: string) {
+    this.data.events.push({
+      id: randomUUID(),
+      networkProfileId,
+      deviceId,
+      eventType,
+      data,
+      createdAt: new Date().toISOString()
+    });
+    this.flush();
+  }
+
+  exportSnapshot() {
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      profiles: this.listProfiles(),
+      devices: this.listDevices()
+    };
+  }
+
+  importSnapshot(snapshot: { profiles?: NetworkProfile[]; devices?: DeviceRecord[] }) {
+    for (const profile of snapshot.profiles ?? []) this.upsertProfile(profile);
+    for (const device of snapshot.devices ?? []) this.upsertDevice(device);
+    this.addEvent("import", { profileCount: snapshot.profiles?.length ?? 0, deviceCount: snapshot.devices?.length ?? 0 });
+  }
+
+  private readEncrypted(): PersistedStore {
+    const envelope = JSON.parse(readFileSync(this.path, "utf8")) as { salt: string; iv: string; tag: string; ciphertext: string };
+    const key = scryptSync(this.keyMaterial, Buffer.from(envelope.salt, "base64url"), 32);
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "base64url"));
+    decipher.setAuthTag(Buffer.from(envelope.tag, "base64url"));
+    return JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "base64url")), decipher.final()]).toString("utf8"));
+  }
+
+  private flush() {
+    const salt = randomBytes(16);
+    const iv = randomBytes(12);
+    const key = scryptSync(this.keyMaterial, salt, 32);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(this.data), "utf8"), cipher.final()]);
+    writeFileSync(
+      this.path,
+      JSON.stringify({
+        format: "ip-tracker-local-store-v1",
+        salt: salt.toString("base64url"),
+        iv: iv.toString("base64url"),
+        tag: cipher.getAuthTag().toString("base64url"),
+        ciphertext: ciphertext.toString("base64url")
+      })
+    );
+  }
+}

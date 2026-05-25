@@ -1,0 +1,7 @@
+DATABASE_URL=postgres://user:password@localhost:5432/ip_tracker_auth
+ADMIN_EMAIL=admin@example.com
+SESSION_SECRET=change-me-to-a-long-random-value
+RESEND_API_KEY=re_xxxxxxxxx
+PASSWORD_RESET_FROM="IP Tracker <security@example.com>"
+PUBLIC_AUTH_BASE_URL=https://auth.example.com
+PORT=8080

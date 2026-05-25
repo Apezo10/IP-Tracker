@@ -1,0 +1,11 @@
+export interface LocalConfig {
+  authServerUrl: string;
+  port: number;
+}
+
+export function getLocalConfig(env = process.env): LocalConfig {
+  return {
+    authServerUrl: env.AUTH_SERVER_URL ?? "http://127.0.0.1:8080",
+    port: Number(env.PORT ?? 0)
+  };
+}
